@@ -7,8 +7,7 @@ mysql:
   port: 3306
   dbname: panel_db
   username: root
-  password: abcd1234
+  password: "CHANGE_ME"
   logLevel: silent
 jwt:
-  secret: "6ec0358d-436c-4999-b001-837f03f85520"
-
+  secret: "CHANGE_ME_TO_A_STRONG_RANDOM_SECRET"
