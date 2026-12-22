@@ -1093,41 +1093,75 @@ func DownloadFileGetSignature(c *gin.Context) {
 
 }
 
-var expiration int64 = 0
-var newUUID string = ""
-var token string = ""
+type downloadSigEntry struct {
+	token      string
+	secret     string
+	expiration int64
+}
+
+var downloadSignatures sync.Map
+
+func pruneExpiredSignatures(now int64) {
+	downloadSignatures.Range(func(key, value interface{}) bool {
+		if entry, ok := value.(downloadSigEntry); ok && now > entry.expiration {
+			downloadSignatures.Delete(key)
+		}
+		return true
+	})
+}
 
 func DownloadFile(c *gin.Context) {
 	global.Log.Infof("进入DownloadFile服务\n")
 	isGetSignature := c.Query("getSinature")
 	if isGetSignature == "true" {
-		newUUID = uuid.New().String()
-		token = c.Query("token")
-		expiration = time.Now().Add(10 * time.Minute).Unix()
-		global.Log.Infof("expiration: %d\n", expiration)
-
-		// 生成签名
-		signature := GenerateHMACSHA256(token, newUUID)
+		reqToken := c.Query("token")
+		if reqToken == "" {
+			c.JSON(401, gin.H{
+				"code": 401,
+				"msg":  "缺少token参数",
+			})
+			return
+		}
+		now := time.Now().Unix()
+		pruneExpiredSignatures(now)
+		sigSecret := uuid.New().String()
+		exp := now + int64((10 * time.Minute).Seconds())
+		signature := GenerateHMACSHA256(reqToken, sigSecret)
+		downloadSignatures.Store(signature, downloadSigEntry{
+			token:      reqToken,
+			secret:     sigSecret,
+			expiration: exp,
+		})
+		global.Log.Infof("expiration: %d\n", exp)
 		c.JSON(200, gin.H{
 			"code":      200,
 			"signature": signature,
 		})
 		return
 	}
-	// global.Log.Infof("-------------------------DownloadFile\n")
-	// global.Log.Infof("c.Request.Body: %v\n", c.Request.Body)
-	// 获取 path 参数
 	path := c.Query("path")
-	// 获取 filesInfo 参数（JSON 字符串）
 	filesInfoStr := c.Query("filesInfo")
-	// 获取 token 参数
 	signature := c.Query("signature")
-	// 验证 token
-	expectedSignature := GenerateHMACSHA256(token, newUUID)
+	val, ok := downloadSignatures.Load(signature)
 	nowTime := time.Now().Unix()
-	if signature != expectedSignature || nowTime > expiration {
-		global.Log.Errorf("signature:%s,expectedSignature:%s\n", signature, expectedSignature)
-		global.Log.Errorf("expiration:%d,nowTime:%d\n", expiration, nowTime)
+	if !ok {
+		c.JSON(401, gin.H{
+			"code": 401,
+			"msg":  "无权限下载文件",
+		})
+		return
+	}
+	entry, ok := val.(downloadSigEntry)
+	if !ok || nowTime > entry.expiration {
+		downloadSignatures.Delete(signature)
+		c.JSON(401, gin.H{
+			"code": 401,
+			"msg":  "下载签名已过期",
+		})
+		return
+	}
+	expectedSignature := GenerateHMACSHA256(entry.token, entry.secret)
+	if !hmac.Equal([]byte(signature), []byte(expectedSignature)) {
 		c.JSON(401, gin.H{
 			"code": 401,
 			"msg":  "无权限下载文件",
